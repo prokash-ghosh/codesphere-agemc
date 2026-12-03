@@ -276,4 +276,87 @@ router.get('/weekly', optionalAuth, async (req, res) => {
   }
 });
 
+const OPEN_SOURCE_CACHE_MS = 15 * 60 * 1000;
+const POINTS_PER_MERGED_PR = 10;
+let openSourceCache = null;
+
+async function fetchMergedPullRequests(repo) {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'CodeSphere-Leaderboard',
+  };
+  if (process.env.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+
+  const counts = new Map();
+  for (let page = 1; page <= 5; page += 1) {
+    const url = `https://api.github.com/repos/${repo}/pulls?state=closed&per_page=100&page=${page}`;
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+    if (!response.ok) {
+      throw new Error(`GitHub API ${response.status}`);
+    }
+    const pulls = await response.json();
+    if (!Array.isArray(pulls) || pulls.length === 0) break;
+
+    pulls.forEach((pr) => {
+      if (!pr.merged_at || !pr.user?.login || pr.user.type === 'Bot') return;
+      const login = pr.user.login;
+      counts.set(login, (counts.get(login) || 0) + 1);
+    });
+
+    if (pulls.length < 100) break;
+  }
+
+  const logins = [...counts.keys()];
+  const matchedUsers = logins.length
+    ? await User.find({ 'githubConnection.login': { $in: logins } })
+      .select('name githubConnection.login')
+      .lean()
+    : [];
+  const nameByLogin = new Map(
+    matchedUsers
+      .filter((u) => u.githubConnection?.login)
+      .map((u) => [u.githubConnection.login.toLowerCase(), u.name]),
+  );
+
+  return logins
+    .map((github) => {
+      const mergedPRs = counts.get(github);
+      return {
+        name: nameByLogin.get(github.toLowerCase()) || github,
+        github,
+        mergedPRs,
+        points: mergedPRs * POINTS_PER_MERGED_PR,
+      };
+    })
+    .sort((a, b) => b.points - a.points || b.mergedPRs - a.mergedPRs || a.name.localeCompare(b.name));
+}
+
+// GET /api/leaderboard/open-source
+router.get('/open-source', async (req, res) => {
+  const repo = (process.env.GITHUB_REPO || 'Toumik-Haque/CodeSphere').trim();
+  try {
+    if (!openSourceCache || openSourceCache.repo !== repo || Date.now() - openSourceCache.at > OPEN_SOURCE_CACHE_MS) {
+      const contributors = await fetchMergedPullRequests(repo);
+      openSourceCache = { at: Date.now(), repo, contributors };
+    }
+    return res.json({
+      repo: openSourceCache.repo,
+      syncedAt: new Date(openSourceCache.at).toISOString(),
+      contributors: openSourceCache.contributors,
+    });
+  } catch (error) {
+    console.error('Open-source leaderboard sync error:', error.message);
+    if (openSourceCache) {
+      return res.json({
+        repo: openSourceCache.repo,
+        syncedAt: new Date(openSourceCache.at).toISOString(),
+        contributors: openSourceCache.contributors,
+      });
+    }
+    return res.json({ repo, syncedAt: null, contributors: [] });
+  }
+});
+
 module.exports = router;

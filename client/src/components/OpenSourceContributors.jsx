@@ -1,10 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-
-// Open-source contributors to the CodeSphere repository.
-// Empty for now: this will be filled from real, reviewed GitHub pull
-// requests later. Each entry: { name, github, mergedPRs, points }.
-const CONTRIBUTORS = [];
+import { apiRequest } from '../lib/api';
 
 const MEDALS = { 1: '🥇', 2: '🥈', 3: '🥉' };
 
@@ -16,8 +12,6 @@ function rankContributors(list) {
     return { ...person, rank: Math.min(index, firstWithSamePoints) + 1 };
   });
 }
-
-const RANKED = rankContributors(CONTRIBUTORS);
 
 function initials(name) {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join('');
@@ -40,16 +34,33 @@ function GithubAvatar({ person, size = 'md' }) {
 // compact: smaller version for the side-by-side view on the Leaderboard page.
 export default function OpenSourceContributors({ compact = false }) {
   const [search, setSearch] = useState('');
+  const [contributors, setContributors] = useState([]);
+  const [loading, setLoading] = useState(true);
 
-  const ranked = RANKED;
+  useEffect(() => {
+    const controller = new AbortController();
+    apiRequest('/leaderboard/open-source', { signal: controller.signal })
+      .then((res) => {
+        if (Array.isArray(res?.contributors)) {
+          setContributors(res.contributors);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const ranked = useMemo(() => rankContributors(contributors), [contributors]);
 
   const query = search.trim().toLowerCase();
   const filtered = ranked.filter(
     (p) => p.name.toLowerCase().includes(query) || p.github.toLowerCase().includes(query),
   );
   const podium = ranked.slice(0, 3);
-  const totalPRs = CONTRIBUTORS.reduce((sum, p) => sum + p.mergedPRs, 0);
-  const totalPoints = CONTRIBUTORS.reduce((sum, p) => sum + p.points, 0);
+  const totalPRs = contributors.reduce((sum, p) => sum + p.mergedPRs, 0);
+  const totalPoints = contributors.reduce((sum, p) => sum + p.points, 0);
 
   return (
     <div className={`lb-os ${compact ? 'is-compact' : ''}`}>
@@ -65,12 +76,16 @@ export default function OpenSourceContributors({ compact = false }) {
       </div>
 
       <div className="lb-os-summary">
-        <div><i className="bi bi-people" aria-hidden="true" /><strong>{CONTRIBUTORS.length}</strong><span>contributors</span></div>
+        <div><i className="bi bi-people" aria-hidden="true" /><strong>{contributors.length}</strong><span>contributors</span></div>
         <div><i className="bi bi-git" aria-hidden="true" /><strong>{totalPRs}</strong><span>merged PRs</span></div>
         <div><i className="bi bi-stars" aria-hidden="true" /><strong>{totalPoints}</strong><span>points</span></div>
       </div>
 
-      {ranked.length === 0 ? (
+      {loading ? (
+        <div className="lb-empty">
+          <p>Syncing merged pull requests from GitHub...</p>
+        </div>
+      ) : ranked.length === 0 ? (
         <div className="lb-empty">
           <div className="lb-empty-emoji" aria-hidden="true">🌱</div>
           <h2>No contributions yet</h2>
@@ -150,10 +165,8 @@ export default function OpenSourceContributors({ compact = false }) {
       <div className="lb-os-note">
         <i className="bi bi-shield-check" aria-hidden="true" />
         <p>
-          <strong>How points will work:</strong> contributions are evaluated from
-          merged GitHub pull requests to the CodeSphere repository, considering the
-          quality of the change, reviews, documentation and tests, not just the number
-          of PRs. Scoring rules are coming soon.
+          <strong>How points work:</strong> synced automatically from merged GitHub
+          pull requests to the CodeSphere repository (10 points per merged PR).
         </p>
       </div>
       )}
